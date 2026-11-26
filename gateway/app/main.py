@@ -32,6 +32,7 @@ from .core import (
     now_iso,
     rollback_locked,
 )
+from .diag import DiagnosisUnavailable, run_diagnosis
 
 cfg = Config(load_config())
 store = StateStore()
@@ -39,12 +40,15 @@ routes = RouteManager(cfg.target, backend=cfg.route_backend)
 
 app = FastAPI(
     title="采集网关静态路由试切 API",
-    version="1.0.0",
+    version="1.1.0",
     description=(
         "现场采集网关的静态路由试切：替换通往采集端的 Linux IPv4 主机路由并计时；"
         "凭试切号确认后由网关经新下一跳探测采集端；确认与探测均在期限内成功才保留新路由，"
         "探测失败立即回退，到期未确认成功由独立看门狗自动回退（即使本 API 已停）。"
         "一次只允许一个试切；迟到的探测结果与旧试切号不影响当前试切。"
+        "另提供握手路径诊断 POST /api/diagnostics/handshake：按当前业务路由对采集端"
+        "发起一次 IPv4 TCP 连接，从实际以太网帧取去程 SYN 目的 MAC 与回程 SYN-ACK 源 MAC，"
+        "判断回包是否经过同一邻居。"
     ),
 )
 
@@ -162,6 +166,7 @@ def get_config():
         "probe_port": cfg.probe_port,
         "probe_attempts": cfg.probe_attempts,
         "probe_timeout_sec": cfg.probe_timeout,
+        "diag_observe_sec": cfg.diag_observe_sec,
         "nexthops": cfg.nexthops,
         "route_backend": cfg.route_backend,
     }
@@ -170,6 +175,94 @@ def get_config():
 @app.get("/api/route", summary="查看当前通往采集端的路由")
 def get_route():
     return routes.get()
+
+
+@app.post(
+    "/api/diagnostics/handshake",
+    summary="握手路径诊断：去程 SYN 目的 MAC vs 回程 SYN-ACK 源 MAC",
+    response_description="一次诊断结果（含双向 MAC 证据与判定）",
+    responses={
+        200: {
+            "description": "诊断完成（无论判定如何）",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "diag_id": "d3f9a1c2b4e5",
+                        "target": "172.30.0.100",
+                        "target_port": 9000,
+                        "started_at": "2026-11-26T07:33:20.010000+00:00",
+                        "finished_at": "2026-11-26T07:33:23.010000+00:00",
+                        "observe_sec": 3.0,
+                        "elapsed_sec": 3.0,
+                        "route_before": {"target": "172.30.0.100",
+                                         "nexthop": "172.30.0.12",
+                                         "dev": "eth0", "backend": "ip"},
+                        "route_after": {"target": "172.30.0.100",
+                                        "nexthop": "172.30.0.12",
+                                        "dev": "eth0", "backend": "ip"},
+                        "route_changed": False,
+                        "route_error": None,
+                        "route_nexthop_name": "backup-good",
+                        "local_ip": "172.30.0.10",
+                        "local_port": 53951,
+                        "connect_result": "established",
+                        "connect_detail": "TCP 连接已建立",
+                        "outbound_syn": {
+                            "direction": "去程 SYN",
+                            "mac_field": "dst_mac",
+                            "evidence": "seen",
+                            "macs": [{"mac": "02:42:ac:1e:00:0c", "frames": 1}],
+                            "neighbor_changed": False,
+                            "frames_seen": 1,
+                            "missing_reason": None,
+                        },
+                        "inbound_syn_ack": {
+                            "direction": "回程 SYN-ACK",
+                            "mac_field": "src_mac",
+                            "evidence": "seen",
+                            "macs": [{"mac": "02:42:ac:1e:00:64", "frames": 1}],
+                            "neighbor_changed": False,
+                            "frames_seen": 1,
+                            "missing_reason": None,
+                        },
+                        "same_neighbor": False,
+                        "status": "different_neighbor",
+                        "conclusion": (
+                            "回程经过不同二层邻居：去程目的 MAC=02:42:ac:1e:00:0c，"
+                            "回程源 MAC=02:42:ac:1e:00:64（回包未沿去程邻居返回）"
+                        ),
+                        "capture_backend": "afpacket",
+                        "capture_error": None,
+                    }
+                }
+            },
+        },
+        503: {"description": "以太网抓包不可用（容器缺 CAP_NET_RAW 等）"},
+    },
+    description=(
+        "值班员怀疑「备用设备只把去程送进去、回包没回来」。本接口按**当前业务路由**"
+        "对配置中的采集端发起一次 IPv4 TCP 连接（目标端口 probe_port），最多观察 3 秒，"
+        "在网关出接口的**实际以太网帧**上取：\n\n"
+        "- 去程 SYN 帧的**目的 MAC** —— 网关把请求交给了哪个二层邻居；\n"
+        "- 回程 SYN-ACK 帧的**源 MAC** —— 回包由哪个二层邻居送回。\n\n"
+        "判定：每个方向见到多个 MAC 时全部列出并标记 `neighbor_changed`；"
+        "未抓到帧的方向标 `evidence=missing`（缺证）；只有两边各见一个 MAC 时"
+        "才给出 `same_neighbor`。结果 `status` 取值：`same_neighbor` / "
+        "`different_neighbor` / `neighbor_changed` / `insufficient_evidence`。\n\n"
+        "隔离：每次诊断先绑定独占的本地临时端口、开抓包，再发起连接；"
+        "只认本次连接的完整四元组与正确的 SYN / SYN-ACK 标志，"
+        "并行的另一个诊断、试切确认探测的帧都不会串进本次结果。\n\n"
+        "诊断只读业务路由：不占用试切槽位、不改路由，试切在诊断期间照常执行，"
+        "看门狗到期回退也照常执行（窗口内路由若变化，结果会标 `route_changed`）。\n\n"
+        "抓包需要 CAP_NET_RAW（docker-compose.yml 已授予）；"
+        "打不开抓包时返回 503。"
+    ),
+)
+async def handshake_diagnosis():
+    try:
+        return await run_diagnosis(cfg, routes)
+    except DiagnosisUnavailable as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 
 @app.post("/api/trials", status_code=201,

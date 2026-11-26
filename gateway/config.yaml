@@ -4,6 +4,7 @@ probe_port: 9000          # 采集端 TCP 探测端口
 probe_attempts: 3         # 单次确认最多探测次数
 probe_timeout_sec: 1.5    # 每次 TCP 连接超时
 probe_interval_sec: 0.3   # 重试间隔
+diag_observe_sec: 3.0     # 握手路径诊断每次最多观察秒数（上限 3.0，需求约束）
 
 # 预置下一跳（值班员只能按名称从中选择）
 nexthops:

@@ -20,6 +20,9 @@ services:
       PRIMARY_NEXTHOP: 172.30.0.11  # 主用下一跳
     cap_add:
       - NET_ADMIN                   # 改路由所需的最小特权
+      - NET_RAW                     # 握手路径诊断在以太网帧上取 MAC 所需
+    # 固定二层 MAC：Swagger 诊断结果可直接与容器名对应（不改也不影响判定）
+    mac_address: "02:42:ac:1e:00:10"
     sysctls:
       - net.ipv4.conf.all.accept_redirects=0      # 不收 ICMP 重定向，路由以试切管理为准
       - net.ipv4.conf.default.accept_redirects=0
@@ -33,6 +36,7 @@ services:
     image: python:3.11-slim
     container_name: tsw-collector
     command: ["python3", "-m", "http.server", "9000", "--bind", "0.0.0.0"]
+    mac_address: "02:42:ac:1e:00:64"
     networks:
       fieldnet:
         ipv4_address: 172.30.0.100
@@ -41,6 +45,7 @@ services:
     image: alpine:3.20
     container_name: tsw-nh-primary
     command: ["tail", "-f", "/dev/null"]
+    mac_address: "02:42:ac:1e:00:0b"
     sysctls:
       - net.ipv4.ip_forward=1
       - net.ipv4.conf.all.send_redirects=0
@@ -53,6 +58,7 @@ services:
     image: alpine:3.20
     container_name: tsw-nh-backup-good
     command: ["tail", "-f", "/dev/null"]
+    mac_address: "02:42:ac:1e:00:0c"
     sysctls:
       - net.ipv4.ip_forward=1
       - net.ipv4.conf.all.send_redirects=0
@@ -65,6 +71,7 @@ services:
     image: alpine:3.20
     container_name: tsw-nh-backup-broken
     command: ["tail", "-f", "/dev/null"]
+    mac_address: "02:42:ac:1e:00:0d"
     sysctls:
       - net.ipv4.ip_forward=0       # 不转发：探测必然失败，用于演示回退
       - net.ipv4.conf.all.send_redirects=0

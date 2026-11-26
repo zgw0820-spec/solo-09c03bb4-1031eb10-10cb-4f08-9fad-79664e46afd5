@@ -47,10 +47,14 @@ def load_config() -> dict:
         ("TSW_PROBE_ATTEMPTS", "probe_attempts", int),
         ("TSW_PROBE_TIMEOUT_SEC", "probe_timeout_sec", float),
         ("TSW_PROBE_INTERVAL_SEC", "probe_interval_sec", float),
+        ("TSW_DIAG_OBSERVE_SEC", "diag_observe_sec", float),
     ):
         if env.get(env_key):
             raw[cfg_key] = cast(env[env_key])
     return raw
+
+
+DIAG_OBSERVE_MAX_SEC = 3.0  # 握手路径诊断最多观察 3 秒
 
 
 class Config:
@@ -60,10 +64,23 @@ class Config:
         self.probe_attempts = int(raw.get("probe_attempts", 3))
         self.probe_timeout = float(raw.get("probe_timeout_sec", 1.5))
         self.probe_interval = float(raw.get("probe_interval_sec", 0.3))
+        self.diag_observe_sec = min(
+            max(float(raw.get("diag_observe_sec", DIAG_OBSERVE_MAX_SEC)), 0.1),
+            DIAG_OBSERVE_MAX_SEC,
+        )
         self.nexthops = dict(raw.get("nexthops", {}))     # 预置下一跳：名称 -> IPv4
         # ip     = 真实执行 iproute2（容器内）
         # dryrun = 只打印命令并维护模拟路由表（本地无 NET_ADMIN 联调用）
         self.route_backend = os.environ.get("TSW_ROUTE_BACKEND", "ip")
+
+    def nexthop_name(self, ip: str | None) -> str | None:
+        """把下一跳 IPv4 反查为预置名称，便于值班员对照（未知则返回 None）。"""
+        if not ip:
+            return None
+        for name, value in self.nexthops.items():
+            if value == ip:
+                return name
+        return None
 
 
 class StateStore:
@@ -111,7 +128,10 @@ class RouteManager:
         self.sim_file = os.path.join(STATE_DIR, "dryrun_route.json")
 
     def get(self) -> dict:
-        """当前去往采集端的路由（nexthop 为 None 表示直连/无主机路由）。"""
+        """当前去往采集端的路由（nexthop 为 None 表示直连/无主机路由）。
+
+        统一带出 dev（出接口）：握手路径诊断要在这个接口上抓实际以太网帧。
+        """
         if self.backend == "dryrun":
             sim = self._sim_read()
             return {"target": self.target, "nexthop": sim.get("nexthop"),

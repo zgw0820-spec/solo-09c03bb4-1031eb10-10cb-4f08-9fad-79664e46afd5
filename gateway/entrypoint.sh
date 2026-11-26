@@ -11,6 +11,9 @@ mkdir -p "$STATE_DIR"
 echo "[entrypoint] install initial host route: ${TARGET_IP}/32 via ${PRIMARY_NEXTHOP}"
 ip route replace "${TARGET_IP}/32" via "${PRIMARY_NEXTHOP}"
 
+# 回程走主用下一跳：删掉可能存在的 ICMP redirect 缓存，避免回包改走别的邻居。
+ip route flush cache 2>/dev/null || true
+
 cd /app
 
 python3 -m app.watchdog &

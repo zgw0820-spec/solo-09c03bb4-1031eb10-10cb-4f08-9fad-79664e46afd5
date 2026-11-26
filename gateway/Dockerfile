@@ -12,6 +12,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY config.yaml ./config.yaml
 COPY entrypoint.sh /entrypoint.sh
+COPY tests ./tests
+COPY tools ./tools
 RUN chmod +x /entrypoint.sh
 
 EXPOSE 8000
